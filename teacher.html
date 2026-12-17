@@ -39,6 +39,7 @@
   <div class="tabs">
     <button class="tab on" data-tab="scores">점수·현황</button>
     <button class="tab" data-tab="analysis">문항 분석 (어려움 파악)</button>
+    <button class="tab" data-tab="absent">미참여 학생</button>
   </div>
 
   <div id="tab-scores">
@@ -47,6 +48,7 @@
   </div>
 
   <div id="tab-analysis" class="hidden"></div>
+  <div id="tab-absent" class="hidden"></div>
 </div>
 
 <div id="drawer-root"></div>
@@ -97,6 +99,7 @@
     var sel = $('t-class'), cur = sel.value || 'all';
     var cls = {};
     DATA.students.forEach(function (s) { cls[classOf(s.id)] = 1; });
+    Object.keys(DATA.roster || {}).forEach(function (k) { cls[k] = 1; });
     var keys = Object.keys(cls).sort();
     sel.innerHTML = '<option value="all">전체</option>' + keys.map(function (k) { return '<option value="' + k + '">' + classLabel(k) + '</option>'; }).join('');
     sel.value = keys.indexOf(cur) >= 0 || cur === 'all' ? cur : 'all';
@@ -123,7 +126,77 @@
     $('t-summary').textContent = '학생 ' + rs.length + '명 · 제출 ' + done.length + '명 · 진행 중 ' + (rs.length - done.length) + '명';
     $('tab-scores').classList.toggle('hidden', TAB !== 'scores');
     $('tab-analysis').classList.toggle('hidden', TAB !== 'analysis');
-    if (TAB === 'scores') renderScores(rs); else renderAnalysis(rs);
+    $('tab-absent').classList.toggle('hidden', TAB !== 'absent');
+    if (TAB === 'scores') renderScores(rs); else if (TAB === 'analysis') renderAnalysis(rs); else renderAbsent();
+  }
+
+  /* ---------- 미참여 학생 ---------- */
+  function pad2(n) { return (n < 10 ? '0' : '') + n; }
+  // 반별 명단(1번~마지막 번호, 궐번 제외) 중 문항 풀이를 시작하지 않은 학번
+  function classAbsence(c) {
+    var saved = (DATA.roster || {})[c];
+    var byNum = {}, max = 0;
+    DATA.students.forEach(function (s) {
+      if (classOf(s.id) !== c) return;
+      var n = Number(s.id.slice(2)); byNum[n] = s; if (n > max) max = n;
+    });
+    var last = saved && saved.last ? saved.last : max;
+    var vac = (saved && saved.vac) || [];
+    var absent = [], total = 0, joined = 0;
+    for (var n = 1; n <= last; n++) {
+      var s = byNum[n];
+      var started = s && (s.quizStart != null || s.status === '제출' || s.progress > 0);
+      if (vac.indexOf(n) >= 0 && !started) continue;     // 궐번 (실제 응시 기록이 있으면 응시자로 계산)
+      total++;
+      if (started) joined++; else absent.push({ id: c + pad2(n), visited: !!s });
+    }
+    return { cls: c, saved: !!(saved && saved.last), last: last, vac: vac, absent: absent, total: total, joined: joined };
+  }
+  function renderAbsent() {
+    var box = $('tab-absent');
+    if (box.contains(document.activeElement) && document.activeElement.tagName === 'INPUT') return;   // 입력 중에는 자동 갱신으로 지우지 않음
+    var sel = $('t-class').value;
+    var keys = [].map.call($('t-class').options, function (o) { return o.value; }).filter(function (k) { return k !== 'all' && (sel === 'all' || k === sel); });
+    var h = '<p class="muted" style="font-size:.88rem">1번부터 <b>마지막 번호</b>까지 중 평가를 시작하지 않은 학생입니다. 전학 등으로 없는 번호는 <b>궐번 삭제</b>를 누르면 목록에서 빠집니다. (학생 기록은 지워지지 않고, 언제든 복원할 수 있습니다)</p>';
+    keys.forEach(function (c) {
+      var a = classAbsence(c);
+      h += '<div class="card" style="margin-bottom:14px"><div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap"><h3 style="margin:0">' + classLabel(c) + '</h3>' +
+        '<span><b>미참여 ' + a.absent.length + '명</b> <span class="muted">/ 대상 ' + a.total + '명 (참여 ' + a.joined + '명)</span></span>' +
+        '<span style="margin-left:auto">마지막 번호 <input type="number" class="r-last" data-cls="' + c + '" min="1" max="40" value="' + a.last + '" style="width:70px;padding:4px 6px"> ' +
+        '<button class="btn small ghost r-save" data-cls="' + c + '">저장</button></span></div>';
+      if (!a.saved) h += '<p style="margin:8px 0 0"><span class="pill run">확인 필요</span> <span class="muted" style="font-size:.85rem">지금은 입장한 학생 중 가장 큰 번호를 마지막 번호로 보고 있습니다. 실제 마지막 번호를 입력하고 저장하세요.</span></p>';
+      h += a.absent.length ? '<div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:12px">' + a.absent.map(function (x) {
+        return '<div style="border:1px solid #8886;border-radius:10px;padding:6px 10px;display:flex;gap:8px;align-items:center"><b>' + x.id + '</b>' +
+          (x.visited ? '<span class="pill run">로그인만 함</span>' : '') +
+          '<button class="btn small ghost r-vac" data-id="' + x.id + '" data-last="' + a.last + '">궐번 삭제</button></div>';
+      }).join('') + '</div>' : '<p style="margin:12px 0 0">모두 참여했습니다.</p>';
+      if (a.vac.length) h += '<p class="muted" style="margin:12px 0 0;font-size:.88rem">궐번 처리: ' + a.vac.map(function (n) {
+        return '<span style="margin-right:10px">' + c + pad2(n) + ' <button class="btn small ghost r-back" data-id="' + c + pad2(n) + '">복원</button></span>';
+      }).join('') + '</p>';
+      h += '</div>';
+    });
+    if (!keys.length) h += '<p class="muted">아직 입장한 학생이 없습니다. 아래에서 반을 추가하세요.</p>';
+    h += '<div class="card"><b>입장한 학생이 없는 반 추가</b> &nbsp; 반 코드 <input type="text" id="r-newcls" maxlength="2" inputmode="numeric" placeholder="예: 12" style="width:70px;padding:4px 6px"> ' +
+      '마지막 번호 <input type="number" id="r-newlast" min="1" max="40" style="width:70px;padding:4px 6px"> <button class="btn small" id="r-add">추가</button></div>';
+    box.innerHTML = h;
+    function send(action, data) {
+      data.pw = PW;
+      api(action, data).then(function (r) {
+        DATA.roster = r.roster; if (document.activeElement) document.activeElement.blur();
+        refreshClassSelect(); render();
+      }).catch(function (e) { alert(e.message); });
+    }
+    box.querySelectorAll('.r-save').forEach(function (b) {
+      b.onclick = function () { send('t_roster', { cls: b.dataset.cls, last: Number(box.querySelector('.r-last[data-cls="' + b.dataset.cls + '"]').value) }); };
+    });
+    box.querySelectorAll('.r-vac').forEach(function (b) {
+      b.onclick = function () {
+        if (!confirm(b.dataset.id + ' 번호를 궐번으로 처리해 미참여 목록에서 뺍니다. 계속할까요?')) return;
+        send('t_vacant', { id: b.dataset.id, vacant: true, last: Number(b.dataset.last) });
+      };
+    });
+    box.querySelectorAll('.r-back').forEach(function (b) { b.onclick = function () { send('t_vacant', { id: b.dataset.id, vacant: false }); }; });
+    $('r-add').onclick = function () { send('t_roster', { cls: $('r-newcls').value.trim(), last: Number($('r-newlast').value) }); };
   }
 
   /* ---------- 점수·현황 ---------- */
